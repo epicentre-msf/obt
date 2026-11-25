@@ -31,7 +31,7 @@ obt <- function(folder) {
   new_obt(folder = check_folder(folder), operations = list())
 }
 
-#' Test whether an object is a recipe
+#' Test whether an object is an outbreaktools recipe
 #'
 #' @param x An object.
 #'

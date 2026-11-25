@@ -1,4 +1,10 @@
-# obt (development version)
+# obt 0.0.3
+
+* `obt_fake()` works with date written as text in Excel.
+* `obt_fake()` fills a `list_auto` column with values drawn from its origin column.
+* `obt_fake()` works with a `VALUE_OF(key, lookup, value)` column like in the linelist.
+
+# obt 0.0.2
 
 * OutbreakTools now ships its designer, setup, master setup and ribbon
   template as `.xlsm`. `obt_designer_add()` reads a release zip of `.xlsm`

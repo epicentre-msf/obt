@@ -66,6 +66,14 @@ FAKE_UNIQUE_MARK <- "yes"
 # What a setup writes for today's date in a constraint.
 FAKE_TODAY_CALL <- "today\\(\\)"
 
+# Excel counts its date serials from this day. A date cell read as text
+# answers the serial, `46023` for 1 January 2026.
+FAKE_EXCEL_ORIGIN <- as.Date("1899-12-30")
+
+# The earliest date a bound can name. A bound working out to an earlier day
+# was misread, and drawing from it would fill the column with nonsense.
+FAKE_EARLIEST_DATE <- as.Date("1900-01-01")
+
 #' The tables of fake records a setup describes
 #'
 #' One table per worksheet the setup names. A horizontal worksheet answers
@@ -85,22 +93,26 @@ FAKE_TODAY_CALL <- "today\\(\\)"
 fake_tables <- function(dict, choices, geo, n, settings) {
   sheets <- fake_sheets(dict)
 
-  tables <- lapply(seq_len(nrow(sheets)), function(index) {
-    vertical <- identical(sheets$sheet_type[[index]], FAKE_VERTICAL_TYPE)
-    rows <- if (vertical) 1L else n
+  vertical <- sheets$sheet_type == FAKE_VERTICAL_TYPE
 
-    table <- fake_sheet(
+  tables <- lapply(seq_len(nrow(sheets)), function(index) {
+    fake_sheet(
       dict[dict$sheet_name == sheets$sheet_name[[index]], , drop = FALSE],
       choices = choices,
       geo = geo,
-      n = rows,
+      n = if (vertical[[index]]) 1L else n,
       settings = settings
     )
-
-    if (vertical) fake_upright(table) else table
   })
 
   names(tables) <- sheets$sheet_name
+
+  # A column can read a column of another worksheet, so the links are filled
+  # once every worksheet is drawn, and before a vertical one is laid down the
+  # page.
+  tables <- fake_links(tables, dict = dict, settings = settings)
+  tables[vertical] <- lapply(tables[vertical], fake_upright)
+
   tables
 }
 
@@ -383,7 +395,8 @@ fake_dates <- function(table, variables, settings) {
       high = dates$max[[index]],
       low_default = settings$range_date[[1]],
       high_default = settings$range_date[[2]],
-      table = table
+      table = table,
+      variable = dates$variable_name[[index]]
     )
   }
 
@@ -529,7 +542,7 @@ constraint_value <- function(bound) {
   # A bound is read as a date before it is read as code. `2026-08-16` parses
   # as a subtraction, and answering 2002 for it would be worse than useless.
   if (is_date_text(bound)) {
-    return(as.character(as.Date(bound)))
+    return(as.character(parse_date_bound(bound)))
   }
 
   if (length(expression_variables(bound)) > 0) {
@@ -603,18 +616,94 @@ expression_variables <- function(text) {
 #' @return `TRUE` or `FALSE`.
 #' @noRd
 is_date_text <- function(text) {
-  if (is.na(text)) {
-    return(FALSE)
+  !is.na(parse_date_bound(text))
+}
+
+#' Read a bound written as a date
+#'
+#' A setup holds a date bound in one of three shapes. A date typed as text
+#' reads `2026-01-01` or `2026/01/01`. A setup filled by the designer since
+#' its table columns turned to text reads `1/1/2026`: Excel writes a date put
+#' in a text cell month first, unpadded, whatever the language of the
+#' machine. A date cell read as text answers the Excel serial, `46023`.
+#'
+#' A slash date is read month first, the way Excel writes it. When the first
+#' number is above 12, it can only be a day, and the date is read day first.
+#'
+#' @param text The bound.
+#' @param serial Whether a whole number reads as an Excel serial. Only the
+#'   bound of a date variable does.
+#'
+#' @return A Date, `NA` when the text is not a date or names a day before
+#'   1900.
+#' @noRd
+parse_date_bound <- function(text, serial = FALSE) {
+  missing <- as.Date(NA_character_)
+
+  if (length(text) != 1 || is.na(text)) {
+    return(missing)
   }
 
-  parsed <- suppressWarnings(
-    tryCatch(
-      as.Date(text, tryFormats = c("%Y-%m-%d", "%Y/%m/%d")),
-      error = function(cnd) as.Date(NA_character_)
-    )
-  )
+  text <- trimws(text)
+  iso <- "^([0-9]{4})[-/]([0-9]{1,2})[-/]([0-9]{1,2})([ T][0-9:.]*)?$"
+  slash <- "^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})$"
 
-  !is.na(parsed)
+  parsed <- missing
+
+  if (grepl(iso, text)) {
+    parts <- as.integer(regmatches(text, regexec(iso, text))[[1]][2:4])
+    parsed <- make_date(parts[[1]], parts[[2]], parts[[3]])
+  } else if (grepl(slash, text)) {
+    parts <- as.integer(regmatches(text, regexec(slash, text))[[1]][2:4])
+    month <- parts[[1]]
+    day <- parts[[2]]
+
+    if (month > 12) {
+      month <- parts[[2]]
+      day <- parts[[1]]
+    }
+
+    parsed <- make_date(parts[[3]], month, day)
+  } else if (serial && grepl("^[0-9]+([.][0-9]+)?$", text)) {
+    parsed <- FAKE_EXCEL_ORIGIN + floor(as.numeric(text))
+  }
+
+  if (!is.na(parsed) && parsed < FAKE_EARLIEST_DATE) {
+    return(missing)
+  }
+
+  parsed
+}
+
+#' A date out of its year, month and day
+#'
+#' @param year,month,day Whole numbers.
+#'
+#' @return A Date, `NA` when no such day exists.
+#' @noRd
+make_date <- function(year, month, day) {
+  as.Date(sprintf("%04d-%02d-%02d", year, month, day), format = "%Y-%m-%d")
+}
+
+#' Bring a worked-out bound to whole days
+#'
+#' A bound that works out to a time of day would carry that time into every
+#' date drawn from it. A bound that works out to a plain number is no date.
+#'
+#' @param worked What the bound worked out to.
+#'
+#' @return A Date vector of the same length, `NA` where the value is no date.
+#' @noRd
+whole_dates <- function(worked) {
+  if (inherits(worked, "POSIXt")) {
+    return(as.Date(format(worked, "%Y-%m-%d")))
+  }
+
+  if (inherits(worked, "Date")) {
+    return(as.Date(floor(unclass(worked)), origin = "1970-01-01"))
+  }
+
+  rep(as.Date(NA_character_), length(worked))
 }
 
 #' Ids, numbered from one
@@ -717,18 +806,26 @@ sample_choices <- function(n, list_name, choices, share = FAKE_MISSING_SHARE) {
 #' @param low_default What stands in where the lower bound answers nothing.
 #' @param high_default What stands in where the upper bound answers nothing.
 #' @param table The worksheet so far.
+#' @param variable The date variable drawn, named in a warning.
 #'
 #' @return A Date vector, one per record.
 #' @noRd
-sample_bounded_dates <- function(low, high, low_default, high_default, table) {
+sample_bounded_dates <- function(
+  low,
+  high,
+  low_default,
+  high_default,
+  table,
+  variable = NULL
+) {
   n <- nrow(table)
 
   if (n == 0) {
     return(as.Date(character()))
   }
 
-  lows <- bound_dates(low, default = low_default, n = n, table = table)
-  highs <- bound_dates(high, default = high_default, n = n, table = table)
+  lows <- bound_dates(low, low_default, n = n, table = table, variable)
+  highs <- bound_dates(high, high_default, n = n, table = table, variable)
 
   # A bound worked out per record can land above the one above it, when the
   # column it names holds a late date and the other bound fell back on a
@@ -753,16 +850,39 @@ sample_bounded_dates <- function(low, high, low_default, high_default, table) {
 #' @param default What stands in where the bound answers nothing.
 #' @param n How many records.
 #' @param table The worksheet so far.
+#' @param variable The date variable it bounds, named in a warning.
 #'
-#' @return A Date vector of length `n`.
+#' @return A Date vector of length `n`, in whole days.
 #' @noRd
-bound_dates <- function(bound, default, n, table) {
+bound_dates <- function(bound, default, n, table, variable = NULL) {
+  default <- whole_dates(default)
+
+  # A bound written as a date is read before it is run as code. Run as code,
+  # `1/1/2026` divides down to 0.0005 and `2026-01-01` subtracts to 2024.
+  literal <- parse_date_bound(bound, serial = TRUE)
+
+  if (!is.na(literal)) {
+    return(rep(literal, n))
+  }
+
   worked <- tryCatch(
     eval(str2lang(as.character(bound)), envir = table, enclos = baseenv()),
-    error = function(cnd) NA
+    error = function(cnd) NULL
   )
 
-  worked <- suppressWarnings(as.Date(worked, origin = "1970-01-01"))
+  if (is.null(worked) || !is.atomic(worked)) {
+    return(rep(default, n))
+  }
+
+  dates <- whole_dates(worked)
+  misread <- !is.na(worked) & (is.na(dates) | dates < FAKE_EARLIEST_DATE)
+
+  if (any(misread)) {
+    warn_date_bound(bound, worked[misread][[1]], variable = variable)
+    dates[misread] <- NA
+  }
+
+  worked <- dates
 
   if (length(worked) == 1) {
     worked <- rep(worked, n)
@@ -774,6 +894,26 @@ bound_dates <- function(bound, default, n, table) {
 
   worked[is.na(worked)] <- default
   worked
+}
+
+#' Say that a date bound worked out to no date
+#'
+#' @param bound The bound, as the setup wrote it.
+#' @param worked What it worked out to.
+#' @param variable The date variable it bounds, `NULL` when unknown.
+#'
+#' @return `NULL`, invisibly. Called for the warning.
+#' @noRd
+warn_date_bound <- function(bound, worked, variable = NULL) {
+  named <- if (is.null(variable)) "A date variable" else "{.field {variable}}"
+
+  cli::cli_warn(c(
+    paste(named, "has a bound that works out to no date."),
+    "x" = "{.val {bound}} works out to {.val {format(worked)}}.",
+    "i" = "Its records are drawn inside {.arg range_date} instead."
+  ))
+
+  invisible(NULL)
 }
 
 #' Leave a share of the values missing

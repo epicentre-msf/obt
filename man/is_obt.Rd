@@ -2,7 +2,7 @@
 % Please edit documentation in R/obt-class.R
 \name{is_obt}
 \alias{is_obt}
-\title{Test whether an object is a recipe}
+\title{Test whether an object is an outbreaktools recipe}
 \usage{
 is_obt(x)
 }
@@ -13,7 +13,7 @@ is_obt(x)
 \code{TRUE} when \code{x} is an \code{obt} recipe, \code{FALSE} otherwise.
 }
 \description{
-Test whether an object is a recipe
+Test whether an object is an outbreaktools recipe
 }
 \examples{
 is_obt(obt(folder = tempdir()))

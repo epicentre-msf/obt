@@ -619,6 +619,220 @@ test_that("a single record is laid out down the page as text", {
   expect_identical(upright$value, c("2026-01-31", "4"))
 })
 
+# The links -----------------------------------------------------------------
+
+# A variable of a second horizontal worksheet.
+fake_var_on <- function(sheet, name, ..., sheet_type = "hlist2D") {
+  c(
+    list(variable_name = name, sheet_name = sheet, sheet_type = sheet_type),
+    list(...)
+  )
+}
+
+fake_test_tables <- function(dict, n = 30, ...) {
+  fake_tables(
+    dict,
+    choices = fake_choices(
+      list_name = rep("sites", 3),
+      label = c("Alpha", "Beta", "Gamma")
+    ),
+    geo = NULL,
+    n = n,
+    settings = fake_test_settings(...)
+  )
+}
+
+test_that("a list_auto column draws among the values of its origin", {
+  dict <- fake_dict(
+    fake_var_on("hf", "hf_name", variable_type = "text"),
+    fake_var(
+      "site",
+      variable_type = "text",
+      control = "list_auto",
+      control_details = "hf_name"
+    )
+  )
+
+  tables <- fake_test_tables(dict)
+
+  expect_true(all(tables$ll$site %in% tables$hf$hf_name))
+})
+
+test_that("a list_auto column reads an origin on its own worksheet", {
+  dict <- fake_dict(
+    fake_var("name", variable_type = "text"),
+    fake_var(
+      "again",
+      variable_type = "text",
+      control = "list_auto",
+      control_details = "name"
+    )
+  )
+
+  tables <- fake_test_tables(dict)
+
+  expect_true(all(tables$ll$again %in% tables$ll$name))
+})
+
+test_that("a list_auto column with an empty origin is left empty", {
+  dict <- fake_dict(
+    fake_var_on(
+      "hf",
+      "hf_name",
+      variable_type = "integer",
+      control = "formula"
+    ),
+    fake_var(
+      "site",
+      variable_type = "text",
+      control = "list_auto",
+      control_details = "hf_name"
+    )
+  )
+
+  expect_true(all(is.na(fake_test_tables(dict)$ll$site)))
+})
+
+test_that("a date variable carrying list_auto keeps its drawn dates", {
+  dict <- fake_dict(
+    fake_var_on("hf", "hf_name", variable_type = "text"),
+    fake_var(
+      "left",
+      variable_type = "date",
+      control = "list_auto",
+      control_details = "hf_name",
+      min = "1/1/2026",
+      max = "1/31/2026"
+    )
+  )
+
+  left <- fake_test_tables(dict)$ll$left
+
+  expect_s3_class(left, "Date")
+  expect_true(all(left >= as.Date("2026-01-01")))
+})
+
+test_that("a list_auto origin on a vertical worksheet is not collected", {
+  dict <- fake_dict(
+    fake_var_on(
+      "info",
+      "country",
+      variable_type = "text",
+      sheet_type = "vlist1D"
+    ),
+    fake_var(
+      "site",
+      variable_type = "text",
+      control = "list_auto",
+      control_details = "country"
+    )
+  )
+  tables <- fake_test_tables(dict)
+
+  expect_false(any(tables$ll$site %in% tables$info$value))
+})
+
+test_that("a VALUE_OF column answers the value of the matching row", {
+  dict <- fake_dict(
+    fake_var_on("hf", "hf_name", variable_type = "text"),
+    fake_var_on("hf", "beds", variable_type = "integer"),
+    fake_var_on("hf", "opened", variable_type = "date"),
+    fake_var(
+      "site",
+      variable_type = "text",
+      control = "list_auto",
+      control_details = "hf_name"
+    ),
+    fake_var(
+      "site_beds",
+      variable_type = "integer",
+      control = "formula",
+      control_details = "VALUE_OF(site, hf_name, beds)"
+    ),
+    fake_var(
+      "site_opened",
+      variable_type = "date",
+      control = "formula",
+      control_details = "value_of(\r\n site, hf_name,\r\n opened)"
+    )
+  )
+
+  tables <- fake_test_tables(dict)
+  row <- match(tables$ll$site, tables$hf$hf_name)
+
+  expect_identical(tables$ll$site_beds, tables$hf$beds[row])
+  expect_identical(tables$ll$site_opened, tables$hf$opened[row])
+  expect_s3_class(tables$ll$site_opened, "Date")
+  expect_true(any(!is.na(tables$ll$site_beds)))
+})
+
+test_that("a lookup matches without minding the case, first row first", {
+  expect_identical(
+    look_up_values(
+      keys = c("beta", "BETA", NA, "", "zeta"),
+      lookup = c("Alpha", "Beta", "beta"),
+      values = c(1L, 2L, 3L)
+    ),
+    c(2L, 2L, NA, NA, NA)
+  )
+})
+
+test_that("a VALUE_OF formula is read into its three names", {
+  expect_identical(
+    value_of_arguments(" VALUE_OF( key , lookup,value ) "),
+    c(key = "key", lookup = "lookup", value = "value")
+  )
+  expect_null(value_of_arguments("VALUE_OF(key, lookup)"))
+  expect_null(value_of_arguments("IF(a, b, c)"))
+  expect_null(value_of_arguments(NA_character_))
+})
+
+test_that("a VALUE_OF naming an unknown column keeps its column empty", {
+  dict <- fake_dict(
+    fake_var(
+      "site_beds",
+      variable_type = "integer",
+      control = "formula",
+      control_details = "VALUE_OF(site, hf_name, beds)"
+    )
+  )
+
+  expect_true(all(is.na(fake_test_tables(dict)$ll$site_beds)))
+})
+
+test_that("a linked column is filled after the linked column it reads", {
+  links <- link_row(
+    sheet = c("ll", "ll"),
+    column = c("site_beds", "site"),
+    kind = c("value_of", "list_auto"),
+    origin_sheet = c("hf", "hf"),
+    origin_column = c("hf_name", "hf_name"),
+    key_column = c("site", NA),
+    value_column = c("beds", NA)
+  )
+
+  expect_identical(fake_link_order(links), c(2L, 1L))
+})
+
+test_that("a vertical worksheet carries no list_auto", {
+  dict <- fake_dict(
+    fake_var_on("hf", "hf_name", variable_type = "text"),
+    fake_var_on(
+      "info",
+      "main_site",
+      variable_type = "text",
+      control = "list_auto",
+      control_details = "hf_name",
+      sheet_type = "vlist1D"
+    )
+  )
+
+  tables <- fake_test_tables(dict)
+
+  expect_identical(tables$info$variable, "main_site")
+  expect_false(tables$info$value %in% tables$hf$hf_name)
+})
+
 # The bounds ----------------------------------------------------------------
 
 test_that("a bound written as a date is read as one, not as a subtraction", {
@@ -626,6 +840,109 @@ test_that("a bound written as a date is read as one, not as a subtraction", {
   expect_true(is_date_text("2026-08-16"))
   expect_false(is_date_text("0"))
   expect_false(is_date_text(NA_character_))
+})
+
+test_that("a slash date is read month first, the way Excel writes it", {
+  expect_identical(parse_date_bound("1/1/2026"), as.Date("2026-01-01"))
+  expect_identical(parse_date_bound("01/01/2026"), as.Date("2026-01-01"))
+  expect_identical(parse_date_bound("12/3/2026"), as.Date("2026-12-03"))
+  expect_identical(parse_date_bound("3/12/2026"), as.Date("2026-03-12"))
+  expect_identical(constraint_value("1/1/2026"), "2026-01-01")
+})
+
+test_that("a slash date whose first number is above 12 is read day first", {
+  expect_identical(parse_date_bound("25/1/2026"), as.Date("2026-01-25"))
+})
+
+test_that("a date bound in ISO shape is read with or without a time", {
+  expect_identical(parse_date_bound("2026/01/01"), as.Date("2026-01-01"))
+  expect_identical(
+    parse_date_bound("2026-01-01 00:00:00"),
+    as.Date("2026-01-01")
+  )
+})
+
+test_that("a whole number reads as an Excel serial only when asked", {
+  expect_identical(
+    parse_date_bound("46023", serial = TRUE),
+    as.Date("2026-01-01")
+  )
+  expect_identical(
+    parse_date_bound("18264", serial = TRUE),
+    as.Date("1950-01-01")
+  )
+  expect_identical(parse_date_bound("46023"), as.Date(NA_character_))
+  expect_false(is_date_text("46023"))
+})
+
+test_that("a text that is no date, or a day before 1900, reads as none", {
+  expect_identical(parse_date_bound("13/13/2026"), as.Date(NA_character_))
+  expect_identical(parse_date_bound("2/30/2026"), as.Date(NA_character_))
+  expect_identical(parse_date_bound("1/1/1850"), as.Date(NA_character_))
+  expect_identical(parse_date_bound("0", serial = TRUE), as.Date(NA_character_))
+  expect_identical(
+    parse_date_bound("date_symptom_onset - 42"),
+    as.Date(NA_character_)
+  )
+})
+
+test_that("a date bound written as text or as a serial bounds the draw", {
+  for (bound in c("1/1/2026", "01/01/2026", "2026-01-01", "46023")) {
+    dict <- fake_dict(
+      fake_var("seen", variable_type = "date", min = bound, max = "1/31/2026")
+    )
+
+    records <- fake_test_sheet(dict, n = 50)
+
+    expect_true(all(records$seen >= as.Date("2026-01-01")), info = bound)
+    expect_true(all(records$seen <= as.Date("2026-01-31")), info = bound)
+  }
+})
+
+test_that("a drawn date is a whole day", {
+  dict <- fake_dict(
+    fake_var("seen", variable_type = "date", min = "1/1/2026", max = "TODAY()")
+  )
+
+  seen <- unclass(fake_test_sheet(dict, n = 50)$seen)
+
+  expect_identical(seen, floor(seen))
+})
+
+test_that("a bound working out to a time of day is cut to the day", {
+  table <- data.frame(onset = as.Date(46000.75), stringsAsFactors = FALSE)
+
+  worked <- bound_dates("onset", Sys.Date(), n = 1, table = table)
+
+  expect_identical(unclass(worked), 46000)
+})
+
+test_that("a date bound working out to a number falls back with a warning", {
+  table <- data.frame(id = 1:3)
+
+  expect_warning(
+    worked <- bound_dates(
+      "4 / 2",
+      default = as.Date("2026-01-01"),
+      n = 3,
+      table = table,
+      variable = "seen"
+    ),
+    "works out to no date"
+  )
+  expect_identical(worked, rep(as.Date("2026-01-01"), 3))
+})
+
+test_that("a bound that names no column falls back without a warning", {
+  table <- data.frame(id = 1:2)
+  default <- as.Date("2026-01-01")
+
+  expect_no_warning(bound_dates("nowhere", default, n = 2, table = table))
+  expect_no_warning(bound_dates("date", default, n = 2, table = table))
+  expect_identical(
+    bound_dates(NA_character_, default, n = 2, table = table),
+    rep(default, 2)
+  )
 })
 
 test_that("a bound naming a column answers nothing on its own", {
